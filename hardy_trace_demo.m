@@ -39,7 +39,7 @@ end
 
 %% Phase 1 training: train recurrent weights
 
-nRecTrials = 30; % match Hardy's # of recurr training trials
+nRecTrials = 15; % match Hardy's # of recurr training trials
 inputNoise = 0.05; % add noise to inputs so network can learn to recover clean pattern
 
 % give network clean recording as internal target

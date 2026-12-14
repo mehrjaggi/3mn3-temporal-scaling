@@ -38,3 +38,47 @@ end
 
 
 %% Phase 1 training: train recurrent weights
+
+nRecTrials = 15; % match Hardy's # of recurr training trials
+inputNoise = 0.05; % add noise to inputs so network can learn to recover clean pattern
+
+% give network clean recording as internal target
+net.setRNNTarget(innateTarget);
+net.generateP_CPU(); % initialize the matrix used by the FORCE updates
+
+% track how closely each noisy trial follows the clean recording
+recError = zeros(1, nRecTrials);
+
+%  save activity of each neuron at every step for each training trial
+activityByTrial = zeros(nNeurons, nSteps, nRecTrials);
+
+for trial = 1:nRecTrials
+    noisyInputs = net.generateNoiseInput(inputs, inputNoise);
+    net.randStateRRN(); % start each trial from a fresh network state
+
+    % update recurrent weights only in training widnow
+    recActivity = net.trainRNNFORCE_CPU(innateTarget, trainWindow, noisyInputs);
+    activityByTrial(:, :, trial) = recActivity;
+    difference = recActivity(:, trainWindow) - innateTarget(:, trainWindow);
+    recError(trial) = mean(difference(:).^2);
+end
+
+% plot clean target and 15 phase 1 training trials
+figure;
+tiledlayout(4, 4, 'TileSpacing', 'compact');
+
+% use same colour range for every panel so colours are comparable
+nexttile;
+imagesc(innateTarget, [-1 1]);
+title('Clean target');
+
+for trial = 1:nRecTrials
+    nexttile;
+    imagesc(activityByTrial(:, :, trial), [-1 1]);
+    title(sprintf('Trial %d', trial));
+end
+
+sgtitle('Phase 1 recurrent activity');
+
+% clear temporary state before starting phase 2
+net.clearStateVars();

@@ -86,3 +86,17 @@ OutTarget = OutTarget - mean(OutTarget);
 
 % set scoring window to match Hardy's
 scoreWindow = 300:800;
+
+% check target waveform before running readout trial
+figure('Color', [0.5 0.5 0.5]);
+plot(steps, OutTarget, 'k', 'LineWidth', 1.5);
+hold on;
+
+% mark tap peak step
+xline(tapPeak, '--r', 'Target peak');
+hold off;
+xlabel('Time step');
+ylabel('Target amplitude');
+title('Phase 2 setup: target tap graph', 'Color', 'k');
+xlim([steps(1), steps(end)])
+set(gca, 'Color', 'w', 'XColor', 'k', 'YColor', 'k');

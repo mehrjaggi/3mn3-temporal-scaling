@@ -158,6 +158,7 @@ noiseSD = 0.02;
 % draw gaussian nudge per step and add it to scalar readout
 rng(69);
 trialNudges = noiseSD * randn(1, numel(trainSteps));
+noisyTrialOutput = cleanTrialOutput + trialNudges;
 
 % start running total per readout weight
 eligibilityTrace = zeros(size(trainActivity, 1), 1);
@@ -172,3 +173,38 @@ end
 % check for a finite trace value per neuron
 assert(isequal(size(eligibilityTrace), [200, 1]));
 assert(all(isfinite(eligibilityTrace)));
+
+% make target a row vector to match noise output
+targetTrial = reshape(OutTarget(trainSteps), 1, []);
+
+% smaller waveform error gives a higher reward
+reward = -mean((noisyTrialOutput - targetTrial).^2);
+
+% use same starting weights as outputBefore
+wBefore = net.getwRecOut();
+wAfter = wBefore(:) + learningRate * reward * eligibilityTrace(:);
+
+% isolate effect of weight update without noise
+cleanOutputAfter = wAfter.' * trainActivity;
+
+figure('Color', 'w', 'Name', 'One-trial readout update');
+
+ax1 = subplot(2, 1, 1);
+plot(trainSteps, targetTrial, 'k', 'LineWidth', 1.5);
+title('Target tap');
+ylabel('Amplitude');
+grid on;
+
+ax2 = subplot(2, 1, 2);
+plot(trainSteps, cleanTrialOutput, '--', 'LineWidth', 1.5);
+hold on;
+plot(trainSteps, cleanOutputAfter, '--', 'LineWidth', 1.5);
+hold off;
+title('Clean readout before and after an update');
+xlabel('Time step');
+ylabel('Amplitude');
+legend('Before update', 'After update', 'Location', 'best');
+grid on;
+
+set([ax1, ax2], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
+linkaxes([ax1, ax2], 'xy');

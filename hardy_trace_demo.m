@@ -100,3 +100,41 @@ ylabel('Target amplitude');
 title('Phase 2 setup: target tap graph', 'Color', 'k');
 xlim([steps(1), steps(end)])
 set(gca, 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
+
+%% Phase 2: output before readout training
+% checking what the initial untrained output looks like
+
+% map cue channels to neurons; 0 means no input noise
+cleanInputs = net.generateNoiseInput(inputs, 0);
+
+% reset neurons starting state
+net.randStateRRN();
+
+activityBefore = zeros(size(cleanInputs));
+outputBefore = zeros(size(OutTarget));
+
+for t = steps
+    % advance network
+    [~, activityBefore(:, t)] = net.IterateRNN_CPU(cleanInputs(:, t));
+    % use that step's activty to compute readout's weighted sum
+    outputBefore(t) = net.IterateOutCPU();
+end
+
+% put target above output
+figure('Color', [1 1 1]);
+tiledlayout(2, 1);
+ax1 = nexttile;
+plot(steps, OutTarget, 'k', 'LineWidth', 1.5);
+title('Target tap', 'Color', 'k');
+ylabel('Amplitude');
+
+% plot readout
+ax2 = nexttile;
+plot(steps, outputBefore, 'b', 'LineWidth', 1.5);
+title('Readout before training', 'Color', 'k');
+ylabel('Amplitude');
+xlabel('Time step');
+
+set([ax1, ax2], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
+linkaxes([ax1, ax2], 'xy');
+xlim(ax2, [steps(1), steps(end)]);

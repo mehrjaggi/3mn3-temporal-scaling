@@ -138,3 +138,37 @@ xlabel('Time step');
 set([ax1, ax2], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
 linkaxes([ax1, ax2], 'xy');
 xlim(ax2, [steps(1), steps(end)]);
+
+%% Phase 2: building the trace for a single trial
+
+% use same timesteps as readout training window from CPU demo
+trainSteps = 300:800;
+
+% keep all neurons, but only columns in training window
+% each col has 200 activity values at a timestep
+
+trainActivity = activityBefore(:, trainSteps);
+
+% take clean output at the same steps
+% convert to row vector so adding nudges gives a noise output per step
+cleanTrialOutput = reshape(outputBefore(trainSteps), 1, []);
+
+noiseSD = 0.02;
+
+% draw gaussian nudge per step and add it to scalar readout
+rng(69);
+trialNudges = noiseSD * randn(1, numel(trainSteps));
+
+% start running total per readout weight
+eligibilityTrace = zeros(size(trainActivity, 1), 1);
+
+for k = 1:numel(trainSteps)
+    % same nudge is used for all neurons
+    % each contribution is dependent on its own activity
+    eligibilityTrace = eligibilityTrace + ...
+        trainActivity(:, k) * trialNudges(k);
+end
+
+% check for a finite trace value per neuron
+assert(isequal(size(eligibilityTrace), [200, 1]));
+assert(all(isfinite(eligibilityTrace)));

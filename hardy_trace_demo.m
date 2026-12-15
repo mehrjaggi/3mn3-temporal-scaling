@@ -71,3 +71,18 @@ grid on;
 
 % clear temporary state before starting phase 2
 net.clearStateVars();
+
+%% Phase 2 setup: target tap waveform
+steps = 1:800; % one target output value at each step of trial
+tapPeak = 675; % step where Hardy's tap reaches peak
+tapWidth = 50; % Gaussian width in steps
+
+% build fixed bell-shaped tap; highest value is at tappeak, with width of
+% tapwidth
+OutTarget = exp(-0.5 * ((steps - tapPeak) / tapWidth).^2);
+
+% match Hardy's centering by shifting waveform so trial avg = 0
+OutTarget = OutTarget - mean(OutTarget);
+
+% set scoring window to match Hardy's
+scoreWindow = 300:800;

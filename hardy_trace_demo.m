@@ -286,11 +286,12 @@ axOutput = nexttile;
 plot(steps, outputBefore, '--', 'LineWidth', 1.2);
 hold on;
 plot(steps, outputAfter, 'LineWidth', 1.5);
+plot(steps, OutTarget, 'k:', 'LineWidth', 2);
 hold off;
 title('Clean readout before and after training');
 xlabel('Time step');
 ylabel('Amplitude');
-legend('Before training', 'After training', 'Location', 'best');
+legend('Before training', 'After training', 'Target', 'Location', 'best');
 grid on;
 
 set([axTarget, axOutput], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');

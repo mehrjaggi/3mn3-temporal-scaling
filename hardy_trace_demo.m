@@ -212,8 +212,8 @@ linkaxes([ax1, ax2], 'xy');
 
 %% Phase 2: train readout across multiple trials and log MSE
 
-% start with few trials to check if the loop works
-numReadoutTrials = 10;
+% trial count
+numReadoutTrials = 100000;
 
 % use original weights
 w = wBefore(:);
@@ -265,3 +265,34 @@ xlabel('Completed readout updates');
 ylabel('Clean waveform MSE');
 title('Readout error across trials', 'Color', 'k')
 grid on;
+
+%% Phase 2: compare the clean tap before and after training
+
+% apply final readout weights to all 800 steps
+outputAfter = w.' * activityBefore;
+
+figure('Color', 'w', 'Name', 'Clean tap before and after training');
+tiledlayout(2,1);
+
+% target waveform
+axTarget = nexttile;
+plot(steps, OutTarget, 'k', 'LineWidth', 1.5);
+title('Target tap');
+ylabel('Amplitude');
+grid on;
+
+% compare original and trained readouts
+axOutput = nexttile;
+plot(steps, outputBefore, '--', 'LineWidth', 1.2);
+hold on;
+plot(steps, outputAfter, 'LineWidth', 1.5);
+hold off;
+title('Clean readout before and after training');
+xlabel('Time step');
+ylabel('Amplitude');
+legend('Before training', 'After training', 'Location', 'best');
+grid on;
+
+set([axTarget, axOutput], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
+linkaxes([axTarget, axOutput], 'xy');
+xlim(axOutput, [steps(1), steps(end)]);

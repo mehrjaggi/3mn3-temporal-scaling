@@ -180,6 +180,7 @@ targetTrial = reshape(OutTarget(trainSteps), 1, []);
 % smaller waveform error gives a higher reward
 reward = -mean((noisyTrialOutput - targetTrial).^2);
 
+learningRate = 0.02;
 % use same starting weights as outputBefore
 wBefore = net.getwRecOut();
 wAfter = wBefore(:) + learningRate * reward * eligibilityTrace(:);
@@ -208,3 +209,59 @@ grid on;
 
 set([ax1, ax2], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
 linkaxes([ax1, ax2], 'xy');
+
+%% Phase 2: train readout across multiple trials and log MSE
+
+% start with few trials to check if the loop works
+numReadoutTrials = 10;
+
+% use original weights
+w = wBefore(:);
+
+% give output nudges their own random stream so they dont mess with the
+% random sequence used for the recurent network
+nudgeStream = RandStream('dsfmt19937', 'Seed', 69);
+
+% index 1 is the starting error
+cleanMSE = zeros(1, numReadoutTrials +1);
+cleanMSE(1) = mean((w.' * trainActivity - targetTrial).^2);
+
+for trial = 1:numReadoutTrials
+    % reuse the same recorded activity for the first loop
+    % w is fixed while the trial is running
+    cleanOutput = w.' * trainActivity;
+
+    % draw a nudge per step, use that same nudge for output and trace
+    nudges = noiseSD * randn(nudgeStream, 1, numel(trainSteps));
+    noisyOutput = cleanOutput + nudges;
+
+    % reset trace. each readoutweight now has its own running total
+    trace = zeros(size(w));
+    for k = 1:numel(trainSteps)
+        trace = trace + trainActivity(:, k) * nudges(k);
+    end
+    
+    % score whether the nudge beat the expected error at the current
+    % weights
+    cleanTrialMSE = mean((cleanOutput - targetTrial).^2);
+    noisyTrialMSE = mean((noisyOutput - targetTrial).^2);
+
+    reward = (cleanTrialMSE + noiseSD^2) - noisyTrialMSE;
+    w = w + learningRate * reward * trace;
+
+    % measure clean fit after update
+    cleanOutputAfter = w.' * trainActivity;
+    cleanMSE(trial + 1) = mean((cleanOutputAfter - targetTrial).^2);
+end
+
+% check for non finite numerical errors
+assert(all(isfinite(cleanMSE)), 'Readout error became non-finite');
+
+% show how clean error changes starting from trial 0
+figure('Color', 'w', 'Name','Readout training error');
+plot(0:numReadoutTrials, cleanMSE, '-o', 'LineWidth', 1.5);
+set(gca, 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
+xlabel('Completed readout updates');
+ylabel('Clean waveform MSE');
+title('Readout error across trials', 'Color', 'k')
+grid on;

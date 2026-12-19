@@ -1,299 +1,480 @@
-% Single-tap task adapted from CPU demo
+% Single-tap experiment adapted from Hardy's StandardDynAttr_CPU.m.
+% Phase 1: train the recurrent network to replay its own clean response to a go cue.
+% Phase 2: freeze that network and compare FORCE with two TRACE readout rules.
+% The readout learns a target tap; it does not change the recurrent activity.
+% Dependency: Hardy's RNN.m (https://github.com/nhardy01/RNN).
 
-%% Input setup
+% The clean recurrent target is a record of the network's own firing rates.
+% The tap target is a separate waveform used to train the readout.
+% I keep Hardy's recurrent training and change only how the readout learns.
+% FORCE uses a signed error at each time step, while TRACE uses a score for
+% the whole waveform.
+% The earlier cue test checks whether the tap shifts with the cue, not
+% whether it changes speed.
+% 
+% 
+% The methods below are Hardy's code, not part of my trace
+% implementation.
+%
+% RNN: sets up the network, initial state, and weights
+% generateNoiseInput: turns the cue channels into input for each neuron and optionally adds noise
+% randStateRRN: resets the network to a random starting activity without changing the weights
+% IterateRNN_CPU: takes one euler step and saves the new state and firing rates in the network
+% IterateOutCPU: calculates the output as a weighted sum of the current firing rates
+% setRNNTarget: stores the clean reference activity on the network
+% generateP_CPU: finds the existing connections and sets up the learning matrices
+% trainRNNFORCE_CPU: runs a trial and trains the recurrent weights to match the reference activity
+% clearStateVars: clears temporary activity and learning variables without erasing the cpu weights
+% getwRecOut: returns the starting readout weights used for the comparison
+% trainOutFORCE: provides the readout update that I adapted to work on a saved activity run
+
+% **PLEASE CHECK README.MD IN GITHUB FOR INFO ON HOW TO RUN**
+
+
+%% Input setup: single go cue
+
 nSteps = 800; % original trial length
-nChannels = 3; % keep 3 channels to match input weights
-trainWindow = 300:800; % score steps so the rules use same window
+nChannels = 3; % keep 3 channels to match input weights from original demo
 
-% rows are input channels, columns are timesteps
-% all channels start at 0
-% 1 is speed input (unused), 3 is null, and channel 2 is go cue
+cueChannel = 2;
+cueSteps = 250:300;
+cueAmplitude = 5;
+trainWindow = 300:nSteps; % score steps so the rules use same window
+
+% input rows are channels and columns are time steps
+% only channel 2 gets a go cue, and the speed cue stays off
 inputs = zeros (nChannels, nSteps);
+inputs(cueChannel, cueSteps) = cueAmplitude;
 
-% give go cue on channel 2 by setting 250:300 to 5
-% cue should tell network when to start
-inputs(2, 250:300) = 5;
+%% Phase 1 setup: recording clean recurrent target
 
-%% Phase 1 setup: recording clean activity target
-% load RNN class from original folder
-addpath(fullfile(getenv('HOME'), 'Documents', 'RNN'));
+% Please check README.md for information on how to run if it fails here
+hardyFolder = fullfile(getenv('HOME'), 'Documents', 'RNN');
+addpath(hardyFolder); % folder containing Hardy's RNN.m
 
-% match starting network: seed 69, recurrent gain 1.6, 200 neurons, 3 input
-% channels, one readout
+networkSeed = 69;
+recurrentGain = 1.6;
 nNeurons = 200;
-net = RNN(69, 1.6, nNeurons, nChannels, 1);
-net.tau = 10 % Hardy's time constant for state update
+net = RNN(networkSeed, recurrentGain, nNeurons, nChannels, 1);
+net.tau = 10;
 
-% convert 3 input channels into weighted drive for all neurons
-% no added noise; clean target
-neuronInputs = net.generateNoiseInput(inputs, 0);
+% convert the 3 input channels into input for all 200 neurons
+% the second argument is 0, as this reference run has no input noise
+targetNeuronInputs = net.generateNoiseInput(inputs, 0);
 
-% start from clean network state and record neuron's activity
-innateTarget = zeros(nNeurons, nSteps);
+% record a clean reference run before training any recurrent weights
+% this is the target for the recurrent neurons
 net.randStateRRN();
+innateTarget = zeros(nNeurons, nSteps);
 for t = 1:nSteps
-    % advance one step and keep firing activity
-    [~, innateTarget(:, t)] = net.IterateRNN_CPU(neuronInputs(:, t));
+    [~, innateTarget(:, t)] = net.IterateRNN_CPU(targetNeuronInputs(:, t));
 end
 
+%% Phase 1 training: train recurrent weights to replay reference activity
 
-%% Phase 1 training: train recurrent weights
+numRecurrentTrials = 15;
+recurrentInputNoiseSD = 0.05;
+recurrentMSE = zeros(numRecurrentTrials, 1);
 
-nRecTrials = 15; % match Hardy's # of recurr training trials
-inputNoise = 0.05; % add noise to inputs so network can learn to recover clean pattern
-
-% give network clean recording as internal target
+% store the clean firing rates as the reference for 
+% recurrent training in phase 1
 net.setRNNTarget(innateTarget);
-net.generateP_CPU(); % initialize the matrix used by the FORCE updates
 
-% track how closely each noisy trial follows the clean recording
-recError = zeros(1, nRecTrials);
+% set up the learning matrices for hardy's recurrent training rule
+net.generateP_CPU();
 
-
-for trial = 1:nRecTrials
-    noisyInputs = net.generateNoiseInput(inputs, inputNoise);
-    net.randStateRRN(); % start each trial from a fresh network state
-
-    % update recurrent weights only in training widnow
-    recActivity = net.trainRNNFORCE_CPU(innateTarget, trainWindow, noisyInputs);
-    difference = recActivity(:, trainWindow) - innateTarget(:, trainWindow);
-    recError(trial) = mean(difference(:).^2);
+% add input noise and start the network from a new state each trial
+% change the recurrent weights so the activity gets closer to the clean run
+for trial = 1:numRecurrentTrials
+    noisyNeuronInputs = net.generateNoiseInput(inputs, recurrentInputNoiseSD);
+    net.randStateRRN();
+    
+    % run one noisy trial, update the recurrent weights toward the clean
+    % target during the training window, and save the firing rates
+    trialActivity = net.trainRNNFORCE_CPU(innateTarget, trainWindow, noisyNeuronInputs);
+    
+    activityError = trialActivity(:, trainWindow) - innateTarget(:, trainWindow);
+    
+    % average the squared error over all neurons and all time steps
+    % in the training window
+    recurrentMSE(trial) = mean(activityError(:).^2);
 end
 
-% plot clean target and 15 phase 1 training trials
+
 figure;
-plot(1:nRecTrials, recError, 'o-', 'LineWidth', 1.5);
+plot(1:numRecurrentTrials, recurrentMSE, 'o-', 'LineWidth', 1.5);
 xlabel('Training trial');
 ylabel('Mean squared error from clean target');
-title('Phase 1: Recurrent activity error');
-xticks(1:nRecTrials);
+title('Recurrent activity error');
+xticks(1:numRecurrentTrials);
 grid on;
 
-% clear temporary state before starting phase 2
+%% CPU demo figure: recurrent target and final training error
+
+% plot the clean activity and how far off the last training trial was
+% positive error here means the neuron's activity was lower than the target
+
+figure;
+tiledlayout(2, 1);
+
+nexttile;
+imagesc(1:nSteps, 1:nNeurons, innateTarget);
+colorbar;
+clim([-1 1]);
+ylabel('Neuron');
+title('Clean recurrent activity target');
+
+nexttile;
+imagesc(1:nSteps, 1:nNeurons, innateTarget - trialActivity);
+colorbar;
+ylabel('Neuron');
+xlabel('Time step');
+title('Target minus activity on the final training trial');
+
+% clear the previous activity and temporary learning variables 
+% but keep the trained weights
 net.clearStateVars();
 
-%% Phase 2 setup: target tap waveform
-steps = 1:800; % one target output value at each step of trial
-tapPeak = 675; % step where Hardy's tap reaches peak
-tapWidth = 50; % Gaussian width in steps
+%% Phase 2 setup: define target tap
+steps = 1:nSteps;
+tapPeak = 675;
+tapWidth = 50;
+trainSteps = trainWindow;
 
-% build fixed bell-shaped tap; highest value is at tappeak, with width of
-% tapwidth
+% make a Gaussian-shaped tap and center it to have mean of 0
 OutTarget = exp(-0.5 * ((steps - tapPeak) / tapWidth).^2);
-
-% match Hardy's centering by shifting waveform so trial avg = 0
 OutTarget = OutTarget - mean(OutTarget);
 
-% set scoring window to match Hardy's
-scoreWindow = 300:800;
+%% Phase 2: record activity and untrained readout
 
-% check target waveform before running readout trial
-figure('Color', [0.5 0.5 0.5]);
-plot(steps, OutTarget, 'k', 'LineWidth', 1.5);
-hold on;
+% save one clean run from the trained network
 
-% mark tap peak step
-xline(tapPeak, '--r', 'Target peak');
-hold off;
-xlabel('Time step');
-ylabel('Target amplitude');
-title('Phase 2 setup: target tap graph', 'Color', 'k');
-xlim([steps(1), steps(end)])
-set(gca, 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
+% all three methods get the same activity and 
+% the same starting readout weights
 
-%% Phase 2: output before readout training
-% checking what the initial untrained output looks like
-
-% map cue channels to neurons; 0 means no input noise
 cleanInputs = net.generateNoiseInput(inputs, 0);
-
-% reset neurons starting state
 net.randStateRRN();
 
-activityBefore = zeros(size(cleanInputs));
-outputBefore = zeros(size(OutTarget));
+activityBefore = zeros(nNeurons, nSteps);
+outputBefore = zeros(1, nSteps);
+wBefore = net.getwRecOut();
+
+% store the weights as a column with one entry per neuron
+wBefore = wBefore(:);
 
 for t = steps
-    % advance network
     [~, activityBefore(:, t)] = net.IterateRNN_CPU(cleanInputs(:, t));
-    % use that step's activty to compute readout's weighted sum
     outputBefore(t) = net.IterateOutCPU();
 end
 
-% put target above output
-figure('Color', [1 1 1]);
-tiledlayout(2, 1);
-ax1 = nexttile;
-plot(steps, OutTarget, 'k', 'LineWidth', 1.5);
-title('Target tap', 'Color', 'k');
-ylabel('Amplitude');
-
-% plot readout
-ax2 = nexttile;
-plot(steps, outputBefore, 'b', 'LineWidth', 1.5);
-title('Readout before training', 'Color', 'k');
-ylabel('Amplitude');
+figure;
+plot(steps, OutTarget, 'LineWidth', 1.5);
+hold on;
+plot(steps, outputBefore, 'LineWidth', 1.5);
+legend('Target tap', 'Untrained readout');
 xlabel('Time step');
+ylabel('Readout output');
+title('Output before readout training');
+grid on;
 
-set([ax1, ax2], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
-linkaxes([ax1, ax2], 'xy');
-xlim(ax2, [steps(1), steps(end)]);
-
-%% Phase 2: building the trace for a single trial
-
-% use same timesteps as readout training window from CPU demo
-trainSteps = 300:800;
-
-% keep all neurons, but only columns in training window
-% each col has 200 activity values at a timestep
+%% Phase 2: shared readout training data
 
 trainActivity = activityBefore(:, trainSteps);
+targetTrial = OutTarget(trainSteps);
 
-% take clean output at the same steps
-% convert to row vector so adding nudges gives a noise output per step
-cleanTrialOutput = reshape(outputBefore(trainSteps), 1, []);
+initialTrainOutput = wBefore.' * trainActivity;
+initialTrainMSE = mean((initialTrainOutput - targetTrial).^2);
 
+numForceTrials = 10;
+
+% force updates once per time step in the scoring window, 
+% so 501 steps over 10 passes gives 5010 updates
+
+% trace updates once per trial, so trial 5010 is where I compare them
+
+matchedUpdates = numForceTrials * numel(trainSteps);
+
+% this noise nudges the readout waveform, not the recurrent activity
 noiseSD = 0.02;
+traceSeed = 69;
 
-% draw gaussian nudge per step and add it to scalar readout
-rng(69);
-trialNudges = noiseSD * randn(1, numel(trainSteps));
-noisyTrialOutput = cleanTrialOutput + trialNudges;
+%% Phase 2: select TRACE learning rate
 
-% start running total per readout weight
-eligibilityTrace = zeros(size(trainActivity, 1), 1);
+% test rates 1 to 25 and pick the rate with the lowest unpaired trace error at 5010 updates
+% the 10000 update curve shows what happens if training continues
 
-for k = 1:numel(trainSteps)
-    % same nudge is used for all neurons
-    % each contribution is dependent on its own activity
-    eligibilityTrace = eligibilityTrace + ...
-        trainActivity(:, k) * trialNudges(k);
+sweepRates = 1:25;
+numReadoutTrials = 10000;
+sweepMSE = inf(numel(sweepRates), 2);
+
+for rateIndex = 1:numel(sweepRates)
+    usePairedTrace = false;
+    cleanMSE = trainTraceReadout(trainActivity, targetTrial, wBefore, ...
+        sweepRates(rateIndex), numReadoutTrials, noiseSD, traceSeed, ...
+        usePairedTrace, matchedUpdates);
+
+    sweepMSE(rateIndex, :) = [cleanMSE(matchedUpdates + 1), cleanMSE(end)];
 end
 
-% check for a finite trace value per neuron
-assert(isequal(size(eligibilityTrace), [200, 1]));
-assert(all(isfinite(eligibilityTrace)));
+[bestMSE, bestIndex] = min(sweepMSE(:, 1));
+assert(isfinite(bestMSE), 'No tested rate gave a finite MSE at the set budget')
+learningRate = sweepRates(bestIndex);
+fprintf('Best tested rate at %d updates: %g (MSE % .6g)\n', ...
+    matchedUpdates, learningRate, bestMSE);
 
-% make target a row vector to match noise output
-targetTrial = reshape(OutTarget(trainSteps), 1, []);
-
-% smaller waveform error gives a higher reward
-reward = -mean((noisyTrialOutput - targetTrial).^2);
-
-learningRate = 0.02;
-% use same starting weights as outputBefore
-wBefore = net.getwRecOut();
-wAfter = wBefore(:) + learningRate * reward * eligibilityTrace(:);
-
-% isolate effect of weight update without noise
-cleanOutputAfter = wAfter.' * trainActivity;
-
-figure('Color', 'w', 'Name', 'One-trial readout update');
-
-ax1 = subplot(2, 1, 1);
-plot(trainSteps, targetTrial, 'k', 'LineWidth', 1.5);
-title('Target tap');
-ylabel('Amplitude');
+figure;
+semilogy(sweepRates, sweepMSE(:, 1), 'o-', ...
+    sweepRates, sweepMSE(:, 2), 's-', 'LineWidth', 1.5);
+xline(learningRate, 'w:', 'Selected rate', 'HandleVisibility', 'off');
+legend(sprintf('%d updates', matchedUpdates), ...
+    sprintf('%d updates', numReadoutTrials), 'Location', 'best')
+xlabel('TRACE learning rate');
+ylabel('Clean readout MSE');
+title('Unpaired TRACE learning-rate sweep');
 grid on;
 
-ax2 = subplot(2, 1, 2);
-plot(trainSteps, cleanTrialOutput, '--', 'LineWidth', 1.5);
+%% Phase 2: compare unpaired and paired TRACE
+
+traceLabels = {'Unpaired TRACE', 'Paired TRACE'};
+mseByMode = nan(numReadoutTrials + 1, 2);
+finalWeightsByMode = nan(numel(wBefore), 2);
+matchedWeightsByMode = nan(numel(wBefore), 2);
+
+% give paired and unpaired trace the same learning rate, starting weights, 
+% and random nudges
+
+% paired trace scores two waveforms per update, so the number of updates 
+% matches but the number of scores doesn't
+
+for traceMode = 1:2
+    usePairedTrace = (traceMode == 2);
+    [cleanMSE, finalWeights, matchedWeights] = trainTraceReadout( ...
+        trainActivity, targetTrial, wBefore, learningRate, ...
+        numReadoutTrials, noiseSD, traceSeed, usePairedTrace, ...
+        matchedUpdates);
+
+    mseByMode(:, traceMode) = cleanMSE;
+    finalWeightsByMode(:, traceMode) = finalWeights;
+    matchedWeightsByMode(:, traceMode) = matchedWeights;
+
+    fprintf('%s: MSE at %d updates = %.6g; at %d updates = %.6g\n', ...
+        traceLabels{traceMode}, matchedUpdates, cleanMSE(matchedUpdates + 1), ...
+        numReadoutTrials, cleanMSE(end));
+end
+
+figure;
+semilogy(0:numReadoutTrials, mseByMode(:, 1), 'b-', 'LineWidth', 1.2);
 hold on;
-plot(trainSteps, cleanOutputAfter, '--', 'LineWidth', 1.5);
-hold off;
-title('Clean readout before and after an update');
-xlabel('Time step');
-ylabel('Amplitude');
-legend('Before update', 'After update', 'Location', 'best');
+semilogy(0:numReadoutTrials, mseByMode(:, 2), 'r--', 'LineWidth', 1.2);
+xline(matchedUpdates, 'w:', sprintf('%d updates', matchedUpdates), ...
+    'HandleVisibility', 'off');
+legend(traceLabels, 'Location', 'best');
+xlabel('Readout weight updates');
+ylabel('Clean readout MSE');
+title(sprintf('Paired vs. unpaired TRACE (learning rate %g)', learningRate));
 grid on;
 
-set([ax1, ax2], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
-linkaxes([ax1, ax2], 'xy');
+%% Phase 2: train FORCE readout on same recurrent activity
+wForce = wBefore;
 
-%% Phase 2: train readout across multiple trials and log MSE
+% start the RLS matrix that force uses to decide how much to change 
+% each weight
+P = eye(numel(wBefore)) / net.alpha;
 
-% trial count
-numReadoutTrials = 100000;
+% save the current output before changing the weights
+% only update the weights inside the scoring window
+forceTrialOutputs = zeros(numForceTrials, nSteps);
 
-% use original weights
-w = wBefore(:);
+for trial = 1:numForceTrials
+    for t = steps
+        aRec = activityBefore(:, t);
+        aOut = wForce.' * aRec;
+        forceTrialOutputs(trial, t) = aOut;
 
-% give output nudges their own random stream so they dont mess with the
-% random sequence used for the recurent network
-nudgeStream = RandStream('dsfmt19937', 'Seed', 69);
-
-% index 1 is the starting error
-cleanMSE = zeros(1, numReadoutTrials +1);
-cleanMSE(1) = mean((w.' * trainActivity - targetTrial).^2);
-
-for trial = 1:numReadoutTrials
-    % reuse the same recorded activity for the first loop
-    % w is fixed while the trial is running
-    cleanOutput = w.' * trainActivity;
-
-    % draw a nudge per step, use that same nudge for output and trace
-    nudges = noiseSD * randn(nudgeStream, 1, numel(trainSteps));
-    noisyOutput = cleanOutput + nudges;
-
-    % reset trace. each readoutweight now has its own running total
-    trace = zeros(size(w));
-    for k = 1:numel(trainSteps)
-        trace = trace + trainActivity(:, k) * nudges(k);
+        if t >= trainSteps(1) && t <= trainSteps(end)
+            % use Hardy's force update, but replay the same saved activity
+            % that trace gets
+            outputError = aOut - OutTarget(t);
+            k = P * aRec;
+            c = 1 / (1 + aRec.' * k);
+            P = P - c * (k * k.');
+            wForce = wForce - c * outputError * k;
+        end
     end
-    
-    % score whether the nudge beat the expected error at the current
-    % weights
-    cleanTrialMSE = mean((cleanOutput - targetTrial).^2);
-    noisyTrialMSE = mean((noisyOutput - targetTrial).^2);
-
-    reward = (cleanTrialMSE + noiseSD^2) - noisyTrialMSE;
-    w = w + learningRate * reward * trace;
-
-    % measure clean fit after update
-    cleanOutputAfter = w.' * trainActivity;
-    cleanMSE(trial + 1) = mean((cleanOutputAfter - targetTrial).^2);
 end
 
-% check for non finite numerical errors
-assert(all(isfinite(cleanMSE)), 'Readout error became non-finite');
-
-% show how clean error changes starting from trial 0
-figure('Color', 'w', 'Name','Readout training error');
-plot(0:numReadoutTrials, cleanMSE, '-o', 'LineWidth', 1.5);
-set(gca, 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
-xlabel('Completed readout updates');
-ylabel('Clean waveform MSE');
-title('Readout error across trials', 'Color', 'k')
-grid on;
-
-%% Phase 2: compare the clean tap before and after training
-
-% apply final readout weights to all 800 steps
-outputAfter = w.' * activityBefore;
-
-figure('Color', 'w', 'Name', 'Clean tap before and after training');
-tiledlayout(2,1);
-
-% target waveform
-axTarget = nexttile;
-plot(steps, OutTarget, 'k', 'LineWidth', 1.5);
-title('Target tap');
-ylabel('Amplitude');
-grid on;
-
-% compare original and trained readouts
-axOutput = nexttile;
-plot(steps, outputBefore, '--', 'LineWidth', 1.2);
+figure;
+hTrials = plot(steps, forceTrialOutputs.', 'LineWidth', 0.8);
 hold on;
-plot(steps, outputAfter, 'LineWidth', 1.5);
-plot(steps, OutTarget, 'k:', 'LineWidth', 2);
-hold off;
-title('Clean readout before and after training');
+hTarget = plot(steps, OutTarget, 'LineWidth', 2);
+legend([hTarget, hTrials(1)], {'Target tap', 'FORCE training passes'}, ...
+    'Location', 'best');
 xlabel('Time step');
-ylabel('Amplitude');
-legend('Before training', 'After training', 'Target', 'Location', 'best');
+ylabel('Readout output');
+title('FORCE output during training');
 grid on;
 
-set([axTarget, axOutput], 'Color', 'w', 'XColor', 'k', 'YColor', 'k');
-linkaxes([axTarget, axOutput], 'xy');
-xlim(axOutput, [steps(1), steps(end)]);
+% compare the frozen readouts at the same number of updates
+% this is still training error because it uses the same activity
+% the readouts learned from
+comparisonWeights = [matchedWeightsByMode, wForce];
+comparisonLabels = {'Unpaired TRACE', 'Paired TRACE', 'FORCE'};
+comparisonOutputs = comparisonWeights.' * activityBefore;
+comparisonMSE = mean((comparisonOutputs(:, trainSteps) - targetTrial).^2, 2);
+
+disp(table(comparisonLabels(:), comparisonMSE, ...
+    'VariableNames', {'Method', 'TrainingMSE'}));
+
+figure;
+plot(steps, OutTarget, 'LineWidth', 3);
+hold on;
+plot(steps, comparisonOutputs(1, :), 'b-', 'LineWidth', 1.2);
+plot(steps, comparisonOutputs(2, :), 'r--', 'LineWidth', 1.2);
+plot(steps, comparisonOutputs(3, :), 'w-.', 'LineWidth', 1.5);
+legend([{'Target tap'}, comparisonLabels], 'Location', 'best');
+xlabel('Time step');
+ylabel('Readout output');
+title(sprintf('Readout comparison after %d weight updates', matchedUpdates));
+grid on;
+
+%% test frozen readouts on new recurrent trajectories
+
+% test if the tap moves earlier when the go cue moves 100 steps earlier
+
+% move the scoring window and expected peak with the cue without stretching
+% the tap
+cueShifts = [0, -100];
+numTestTrials = 10;
+numMethods = numel(comparisonLabels);
+testMSE = zeros(numMethods, numTestTrials, numel(cueShifts));
+testPeakError = zeros(size(testMSE));
+
+for condition = 1:numel(cueShifts)
+    cueShift = cueShifts(condition);
+    shiftedCueSteps = cueSteps + cueShift;
+    testWindow = trainSteps + cueShift;
+    expectedPeak = tapPeak + cueShift;
+
+    testInputs = inputs;
+    testInputs(cueChannel, :) = 0;
+    testInputs(cueChannel, shiftedCueSteps) = cueAmplitude;
+    testNeuronInputs = net.generateNoiseInput(testInputs, 0);
+
+    for trial = 1:numTestTrials
+        % reuse the same trial seeds at both cue timings so the starting 
+        % states match
+        rng(1000 + trial);
+        net.randStateRRN();
+        testActivity = zeros(nNeurons, nSteps);
+
+        for t = steps
+            [~, testActivity(:, t)] = net.IterateRNN_CPU(testNeuronInputs(:, t));
+        end
+
+        % give all three readouts the same activity for each test trial
+        % don't add nudges or change any weights during testing
+        testOutputs = comparisonWeights.' * testActivity;
+        scoredOutputs = testOutputs(:, testWindow);
+        testMSE(:, trial, condition) = mean((scoredOutputs - targetTrial).^2, 2);
+
+        [~, peakIndex] = max(scoredOutputs, [], 2);
+
+        % convert the peak's position in the scoring window back to a 
+        % time step in the full trial
+        actualPeak = testWindow(1) + peakIndex - 1;
+        testPeakError(:, trial, condition) = abs(actualPeak - expectedPeak);
+
+        if condition == 1 && trial == 1
+            figureActivity = testActivity;
+            figureForceOutput = testOutputs(end, :);
+        end
+    end
+end
+
+meanTestMSE = squeeze(mean(testMSE, 2));
+meanPeakError = squeeze(mean(testPeakError, 2));
+disp(table(comparisonLabels(:), meanTestMSE(:, 1), meanTestMSE(:, 2), ...
+    meanPeakError(:, 1), meanPeakError(:, 2), 'VariableNames', ...
+    {'Method', 'OriginalCueMSE', 'EarlyCueMSE', ...
+    'OriginalPeakErrorSteps', 'EarlyPeakErrorSteps'}));
+
+% plot the FORCE output and the recurrent activity that produced it on the 
+% same test trial
+
+figure;
+tiledlayout(2, 1, 'TileSpacing', 'compact');
+axOut = nexttile;
+plot(steps, OutTarget, 'w:', 'LineWidth', 1.5);
+hold on;
+plot(steps, figureForceOutput, 'b-', 'LineWidth', 1.5);
+xline(cueSteps(1), 'w--', 'Go cue', 'HandleVisibility', 'off');
+legend('Target tap', 'FORCE output', 'Location', 'best');
+ylabel('Readout output');
+title('Held-out trial at trained cue timing');
+
+axActivity = nexttile;
+imagesc(steps, 1:nNeurons, figureActivity);
+clim([-1 1]);
+colorbar;
+xlabel('Time step');
+ylabel('Recurrent neuron');
+title('Recurrent activity from the same trial');
+linkaxes([axOut, axActivity], 'x');
+xlim([1 nSteps]);
+
+%% helper function: train the trace readout
+function [cleanMSE, w, wMatched] = trainTraceReadout( ...
+    activity, target, wStart, rate, nUpdates, noiseSD, seed, usePaired, ...
+    matchedUpdate)
+
+w = wStart(:);
+wMatched = nan(size(w));
+target = target(:).';
+nTimeSteps = size(activity, 2);
+
+% use a separate random stream so both trace versions get the same nudges
+stream = RandStream('dsfmt19937', 'Seed', seed);
+
+cleanOutput = w.' * activity;
+cleanMSE = inf(nUpdates + 1, 1);
+cleanMSE(1) = mean((cleanOutput - target).^2);
+
+for update = 1:nUpdates
+    nudge = noiseSD * randn(stream, 1, nTimeSteps);
+    waveformError = cleanOutput - target;
+    msePlus = mean((waveformError + nudge).^2);
+
+    % paired trace compares the errors from opposite nudges on the same output
+    % unpaired trace compares the positively nudged output to the error I'd expect from noise
+    % a positive reward favors the positive nudge
+    if usePaired
+        mseMinus = mean((waveformError - nudge).^2);
+        reward = 0.5 * (mseMinus - msePlus);
+    else
+        reward = cleanMSE(update) + noiseSD^2 - msePlus;
+    end
+
+    % for each neuron, multiply its activity by the nudge at each step and add the products
+    % this gives one eligibility trace value per weight for the trial
+    eligibility = activity * nudge.';
+
+    % use the trial's reward and each neuron's eligibility trace to 
+    % update the weights once
+    w = w + rate * reward * eligibility;
+    cleanOutput = w.' * activity;
+    nextMSE = mean((cleanOutput - target).^2);
+    if ~isfinite(nextMSE)
+        break;
+    end
+
+    % save the error without nudges
+
+    % index 1 is before training, so the error after update k is stored 
+    % at k + 1
+    cleanMSE(update + 1) = nextMSE;
+
+    if update == matchedUpdate
+        wMatched = w;
+    end
+end
+end

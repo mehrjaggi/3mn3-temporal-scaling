@@ -1,36 +1,21 @@
-# What is the CPU demo and why am I using it
-Hardy's CPU demo is a smaller MATLAB example of the recurrent network from the paper. It runs on a CPU and uses 200 recurrent neurons to produce one tap after a go cue. While the paper looks at how a sequence of taps can be produced at different speeds, I'm using the demo's single-tap task at one speed.
+## Question
 
-This version already has a working baseline, and separates recurrent training from readout training. So, I can keep the trained recurrent network, the cue, and the target tap the same, and change how the readout weights learn. I can thus focus on implementing and testing an eligibility-trace learning rule before adding the complexity of multiple taps or speeds.
+Can a trial-end eligibility trace train the readout of Hardy's recurrent network to produce a single tap using a score for the whole waveform? How do unpaired and paired TRACE compare with FORCE at the same number of weight updates?
 
-# What is already in place in the CPU demo
-It trains two sets of weights in two phases:
-1. **Recurrent Training**: The neuron-to-neuron weights are trained first. The untrained network is run once without added noise, and its activity is recorded as InnateTarg. The neuron-to-neuron weights are subsequently trained in 15 training trials to reproduce that innate target activity pattern, even when noise is added to the inputs. This is to produce a consistent behaviour from the internal recurrent network.
-2. **Readout Training:** The recurrent weights are then frozen. At each time step, the 200 activity values are combined into a weighted-sum (readout value), which is treated as the output. The 'readout neuron' is a linear neuron with 200 input readout weights, one per internal neuron. The output at each step is compared with the tap target for that step stored in 'OutTarget'. During the training window, FORCE learning updates the readout weights after each step using the error of that step.
+## What I kept from Hardy's demo
 
-The two targets serve different purposes, InnateTarg tells you what the neurons should internally perform, and OutTarget tells you what the tap should ideally look like.
+I used Hardy's 200-neuron MATLAB CPU demo as the starting point. In Phase 1, I recorded the untrained network's clean response to a go cue, then trained the recurrent weights over 15 noisy trials to replay that activity. In Phase 2, I froze the recurrent weights and saved a new clean run for all three readouts to train on. All three also started with the same readout weights.
 
-# My plan
-I'll keep Phase 1 and the single-tap task identical. I will replace the Phase 2 readout update with a trial-based eligibility rule adapted from Xie and Seung (2004). The question I am asking is: **Can a trial-end eligibility-trace rule train Hardy's readout to reproduce a single tap using one waveform score per trial? Compared with FORCE, how quickly does the tap improve across Phase 2 training trials?**
+The model has two different targets. The recurrent target is the reference firing rate of each neuron over time. The readout target is a separate Gaussian tap with its peak at step 675. This is a one-tap, fixed-speed task, not a replication of the paper's temporal scaling results.
 
-## Implementation
-Start both methods from the same trained recurrent network and the same initial readout weights.
+## How the readouts learned
 
-- For each trial:
-  - Reset the eligibility trace per readout weight to zero.
-  - Keep the readout weights fixed during the trial.
-  
-  - At each step in the training window:
-    - Get current activity of the 200 neurons.
-    - Compute the clean readout: activity * readout weights, then sum them
-    - Sample one Gaussian nudge from a separate random stream.
-    - Store the clean readout + nudge as noisy output
-    - Add each neuron's activity * nudge to the trace
+- **FORCE:** I adapted Hardy's recursive least-squares readout update to replay the saved activity. FORCE uses the signed output error at each scoring step.
+- **Unpaired TRACE:** I adapted the trial-end eligibility-trace idea from Xie and Seung (2004) to a continuous readout. I added a Gaussian nudge to the readout at each scoring step (SD = 0.02). Each weight's trace is the sum of its neuron's activity times the nudge across the scoring window. The score is the clean MSE plus the expected noise contribution, minus the nudged MSE.
+- **Paired TRACE:** I used the same nudge in opposite directions and took half the difference between the negative- and positive-nudge MSEs. This cancels the squared-noise term. For both TRACE versions, I multiplied the score by the eligibility trace and learning rate to update the weights once per trial.
 
-  - Compare the noisy output to OutTarget at matching time steps.
-  - Set reward to negative mean squared error for the selected window.
-  - Add learning rate * reward * trace to the readout weights once.
+## Comparison and test
 
-- Check one trial's trace and update against manual calculation to ensure it's correct.
-- Check that matched FORCE and trace trials have identical recurrent activity.
-- Test both with learning and noise off. Compare tap timing and waveform error.
+I swept integer learning rates from 1 to 25 and picked 7 because it gave the lowest unpaired TRACE MSE at 5,010 updates. I used the same rate and nudge sequence for both TRACE versions. FORCE made 501 updates per pass for 10 passes. TRACE made one update per trial, so I compared the methods at TRACE trial 5,010. This matches weight updates, not score evaluations: paired TRACE scores two waveforms per update.
+
+I evaluated the frozen readouts on 10 new starting states at the original cue timing and at a cue 100 steps earlier. I measured waveform MSE and absolute error in the tap's peak time. I also continued both TRACE runs to 10,000 updates to compare their learning curves.
